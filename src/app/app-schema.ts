@@ -1,5 +1,7 @@
 import { defineToolcraft } from "@/toolcraft/runtime";
 
+import { HDRI_PRESETS } from "./model-editor-environment";
+
 export const appSchema = defineToolcraft({
   canvas: {
     draggable: false,
@@ -18,8 +20,15 @@ export const appSchema = defineToolcraft({
         } },
         { title: "Scene", controls: {
           grid: { defaultValue: true, label: "Grid", orderRole: "primary", performanceReason: "Toggles the viewport grid helper.", performanceRole: "responsiveness", target: "scene.grid", type: "switch" },
-          environment: { defaultValue: 1, label: "Environment", max: 3, min: 0, orderRole: "strength", performanceReason: "Updates scene lighting intensity.", performanceRole: "responsiveness", step: 0.05, target: "scene.environmentIntensity", type: "slider" },
           shadows: { defaultValue: true, label: "Shadows", orderRole: "detail", performanceReason: "Enables renderer shadow maps for the active scene.", performanceRole: "workload", target: "scene.shadows", type: "switch" },
+        } },
+        { title: "Environment", controls: {
+          preset: { defaultValue: "studio", label: "HDRI preset", options: HDRI_PRESETS.map((preset) => ({ label: preset.label, value: preset.id })), orderRole: "mode", performanceReason: "Loads and preprocesses the selected bundled HDR environment.", performanceRole: "workload", target: "environment.preset", type: "select" },
+          customHdri: { accept: ".hdr,.exr,image/vnd.radiance", assetKind: "file", defaultValue: null, description: "Load a custom HDR or EXR environment. The custom file takes priority over the selected preset.", label: "Custom HDRI", multiple: false, orderRole: "primary", performanceReason: "Decodes and preprocesses a custom high-dynamic-range environment once per upload.", performanceRole: "workload", target: "environment.source", type: "fileDrop" },
+          showBackground: { defaultValue: false, label: "Show HDRI background", orderRole: "primary", performanceReason: "Switches the visible background without changing HDRI lighting.", performanceRole: "responsiveness", target: "environment.showBackground", type: "switch" },
+          intensity: { defaultValue: 1, label: "Intensity", max: 3, min: 0, orderRole: "strength", performanceReason: "Updates environment lighting and visible HDRI intensity.", performanceRole: "responsiveness", step: 0.05, target: "scene.environmentIntensity", type: "slider" },
+          rotation: { defaultValue: 0, label: "Rotation", max: 180, min: -180, orderRole: "spatial", performanceReason: "Rotates environment lighting and the visible HDRI together.", performanceRole: "responsiveness", step: 1, target: "environment.rotation", type: "slider", unit: "°" },
+          blur: { defaultValue: 0, label: "Background blur", max: 1, min: 0, orderRole: "detail", performanceReason: "Changes only the visible HDRI background blur.", performanceRole: "responsiveness", step: 0.01, target: "environment.blur", type: "slider" },
         } },
         { title: "Animation", controls: {
           clip: { defaultValue: "first", label: "Active clip", options: [{ label: "First embedded clip", value: "first" }], orderRole: "mode", performanceReason: "Selects which embedded animation clip is evaluated.", performanceRole: "responsiveness", target: "animation.clip", type: "select" },
