@@ -2,6 +2,8 @@ import * as React from "react";
 import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { EXRLoader } from "three/examples/jsm/loaders/EXRLoader.js";
+import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
@@ -11,12 +13,30 @@ import { type ToolcraftPanelActionContext, useToolcraft } from "@/toolcraft/runt
 import type { ToolcraftLayer } from "@/toolcraft/runtime";
 
 import { getObjectMaterial, numberValue } from "./model-editor-state";
+import {
+  disposeEnvironmentResources,
+  getHdriSource,
+  type HdriPresetId,
+} from "./model-editor-environment";
+
+type LoadedEnvironment = {
+  key: string;
+  pmremTarget: THREE.WebGLRenderTarget;
+  sourceTexture: THREE.Texture;
+};
+
+type EnvironmentRuntime = {
+  active: LoadedEnvironment | null;
+  fallbackTarget: THREE.WebGLRenderTarget;
+  requestedKey: string | null;
+};
 
 type EditorRuntime = {
   activeAction: THREE.AnimationAction | null;
   camera: THREE.PerspectiveCamera;
   clips: THREE.AnimationClip[];
   controls: OrbitControls;
+  environment: EnvironmentRuntime;
   grid: THREE.GridHelper;
   group: THREE.Group;
   mixer: THREE.AnimationMixer | null;
@@ -41,7 +61,8 @@ function createRuntime(canvas: HTMLCanvasElement): EditorRuntime {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   const scene = new THREE.Scene();
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const fallbackTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+  scene.environment = fallbackTarget.texture;
   scene.environmentIntensity = 1;
   pmrem.dispose();
   const camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.01, 500);
@@ -66,7 +87,8 @@ function createRuntime(canvas: HTMLCanvasElement): EditorRuntime {
   const transform = new TransformControls(camera, canvas);
   transform.addEventListener("dragging-changed", (event) => { controls.enabled = !event.value; });
   scene.add(transform.getHelper());
-  const runtime = { activeAction: null, camera, clips: [], controls, grid, group, mixer: null, objects: new Map<string, THREE.Object3D>(), renderer, scene, transform };
+  const environment = { active: null, fallbackTarget, requestedKey: null };
+  const runtime = { activeAction: null, camera, clips: [], controls, environment, grid, group, mixer: null, objects: new Map<string, THREE.Object3D>(), renderer, scene, transform };
   runtimeByCanvas.set(canvas, runtime);
   return runtime;
 }
@@ -128,6 +150,16 @@ function dataUrlToArrayBuffer(dataUrl: string): ArrayBuffer {
   return bytes.buffer;
 }
 
+function loadEnvironmentTexture(
+  source: ReturnType<typeof getHdriSource>,
+): Promise<THREE.DataTexture> {
+  const loader = source.extension === "exr" ? new EXRLoader() : new RGBELoader();
+
+  return new Promise((resolve, reject) => {
+    loader.load(source.url, resolve, undefined, reject);
+  });
+}
+
 function download(blob: Blob, name: string): void {
   const href = URL.createObjectURL(blob); const anchor = document.createElement("a");
   anchor.href = href; anchor.download = name; anchor.click(); URL.revokeObjectURL(href);
@@ -147,6 +179,22 @@ export function ModelEditorCanvas(): React.JSX.Element {
   const [status, setStatus] = React.useState("Ready for a GLB or glTF model.");
 
   React.useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+
+    return () => {
+      const runtime = runtimeByCanvas.get(canvas);
+      if (!runtime) return;
+      disposeEnvironmentResources(runtime.environment.active ?? {});
+      runtime.environment.fallbackTarget.dispose();
+      runtime.controls.dispose();
+      runtime.transform.dispose();
+      runtime.renderer.dispose();
+      runtimeByCanvas.delete(canvas);
+    };
+  }, []);
+
+  React.useEffect(() => {
     const canvas = canvasRef.current; if (!canvas) return undefined;
     const runtime = runtimeByCanvas.get(canvas) ?? createRuntime(canvas);
     const scale = numberValue(state.values["canvas.renderScale"], 1);
@@ -157,9 +205,25 @@ export function ModelEditorCanvas(): React.JSX.Element {
     runtime.camera.aspect = width / height; runtime.camera.updateProjectionMatrix();
     runtime.grid.visible = state.values["scene.grid"] !== false;
     runtime.renderer.shadowMap.enabled = state.values["scene.shadows"] !== false;
-    runtime.scene.background = shouldIncludeToolcraftPreviewBackground({ state }) ? new THREE.Color(color(state.values["scene.background"], "#101826")) : null;
+    const includeBackground = shouldIncludeToolcraftPreviewBackground({ state });
+    const showHdriBackground = state.values["environment.showBackground"] === true;
+    const environmentTexture = runtime.environment.active?.pmremTarget.texture ?? runtime.environment.fallbackTarget.texture;
+    const environmentIntensity = numberValue(state.values["scene.environmentIntensity"], 1);
+    const environmentRotation = THREE.MathUtils.degToRad(numberValue(state.values["environment.rotation"], 0));
+    runtime.scene.environment = environmentTexture;
+    runtime.scene.environmentIntensity = environmentIntensity;
+    runtime.scene.environmentRotation.y = environmentRotation;
+    runtime.scene.background = includeBackground
+      ? showHdriBackground
+        ? environmentTexture
+        : new THREE.Color(color(state.values["scene.background"], "#101826"))
+      : null;
+    runtime.scene.backgroundIntensity = environmentIntensity;
+    runtime.scene.backgroundRotation.y = environmentRotation;
+    runtime.scene.backgroundBlurriness = showHdriBackground
+      ? numberValue(state.values["environment.blur"], 0)
+      : 0;
     state.layers.forEach((layer) => { const object = runtime.objects.get(layer.id); if (object) object.visible = layer.visible; });
-    runtime.scene.environmentIntensity = numberValue(state.values["scene.environmentIntensity"], 1);
     const selected = selectedRef.current;
     if (selected) {
       selected.position.set(numberValue(state.values["selection.position.x"], 0), numberValue(state.values["selection.position.y"], 0), numberValue(state.values["selection.position.z"], 0));
@@ -197,6 +261,56 @@ export function ModelEditorCanvas(): React.JSX.Element {
     let frame = 0; const render = () => { runtime.controls.update(); runtime.renderer.render(runtime.scene, runtime.camera); frame = requestAnimationFrame(render); }; render();
     return () => cancelAnimationFrame(frame);
   }, [state]);
+
+  React.useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+    const runtime = runtimeByCanvas.get(canvas) ?? createRuntime(canvas);
+    const customAsset = state.mediaAssets.find((item) => item.sourceTarget === "environment.source");
+    const preset = String(state.values["environment.preset"] ?? "studio") as HdriPresetId;
+    const source = getHdriSource(preset, customAsset);
+
+    if (runtime.environment.active?.key === source.key || runtime.environment.requestedKey === source.key) {
+      return undefined;
+    }
+
+    runtime.environment.requestedKey = source.key;
+    let cancelled = false;
+
+    loadEnvironmentTexture(source).then((sourceTexture) => {
+      if (cancelled || runtime.environment.requestedKey !== source.key) {
+        sourceTexture.dispose();
+        return;
+      }
+
+      const pmrem = new THREE.PMREMGenerator(runtime.renderer);
+      let pmremTarget: THREE.WebGLRenderTarget;
+      try {
+        pmremTarget = pmrem.fromEquirectangular(sourceTexture);
+      } catch (error) {
+        sourceTexture.dispose();
+        runtime.environment.requestedKey = null;
+        setStatus(`Could not process HDRI: ${error instanceof Error ? error.message : "Unknown error"}`);
+        return;
+      } finally {
+        pmrem.dispose();
+      }
+
+      disposeEnvironmentResources(runtime.environment.active ?? {});
+      runtime.environment.active = { key: source.key, pmremTarget, sourceTexture };
+      runtime.environment.requestedKey = null;
+      runtime.scene.environment = pmremTarget.texture;
+      setStatus(customAsset ? `Environment loaded: ${customAsset.fileName}` : `Environment preset: ${preset}`);
+    }).catch((error: unknown) => {
+      if (cancelled || runtime.environment.requestedKey !== source.key) return;
+      runtime.environment.requestedKey = null;
+      setStatus(`Could not load HDRI: ${error instanceof Error ? error.message : "Unknown error"}`);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [state.mediaAssets, state.values["environment.preset"]]);
 
   React.useEffect(() => {
     const canvas = canvasRef.current; const asset = state.mediaAssets.find((item) => item.sourceTarget === "model.source");
